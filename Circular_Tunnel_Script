@@ -2,77 +2,101 @@ import numpy as np
 from openstaadpy import os_analytical
 import math
 
-# ─── Connection & API Handles ───────────────────────────────────────────────
 staad = os_analytical.connect()
-geo     = staad.Geometry
-prop    = staad.Property
+geo = staad.Geometry
+prop = staad.Property
 support = staad.Support
 
+# Setting Input Units is the First Course of Action
 staad.SetInputUnits(4, 5)
 
-# ─── Tunnel Parameters ──────────────────────────────────────────────────────
-CENTERLINE_RADIUS = 2.5
-MESH_SIZE         = 0.5
-TUNNEL_LENGTH     = 2.0
-PLATE_THICKNESS   = 0.5
+# This script will be made for the creation of a simple circular tunnel model
 
-n_segments    = int((2 * math.pi * CENTERLINE_RADIUS) / MESH_SIZE)
-polar_angles  = np.linspace(0, 360, n_segments, endpoint=False)
-n_rings       = int(TUNNEL_LENGTH / MESH_SIZE) + 1  # +1 to include end cap ring
+# Defining the parameters for tunnel modelling
+centerline_radius = 2.5 
+mesh_size = 0.5
+n = int((2 * math.pi * centerline_radius) / mesh_size)
+polar_angle = np.linspace(0, 360, n, endpoint=False)
+n_nodes = polar_angle.size
+start_node_value = 0
+len_tunnel = 10
+no_of_mesh_div = int(len_tunnel/mesh_size)
 
-# ─── Node Generation ────────────────────────────────────────────────────────
+#Looping and Generating Nodes 
 node_list = []
+node_id_list = []
+i = 0
+no_of_mesh_div = int(len_tunnel / mesh_size) + 1  # Fix Bug 2: include end cap ring
 
-for ring_idx in range(n_rings):
-    ring       = []
-    node_base  = (ring_idx + 1) * 1000
-    z          = ring_idx * MESH_SIZE
+while i < no_of_mesh_div:
+    temp_list = []
+    temp_list_node_id = []
+    start_node_value += 1000
+    temp = start_node_value
+    z_temp = i * mesh_size  # Fix Bug 1: direct computation, no if/else needed
 
-    for seg_idx, angle in enumerate(polar_angles):
-        node_id = node_base + seg_idx + 1
-        x = CENTERLINE_RADIUS * math.cos(math.radians(angle))
-        y = CENTERLINE_RADIUS * math.sin(math.radians(angle))
-        geo.CreateNode(node_id, x, y, z)
-        ring.append((node_id, x, y, z))
+    for j in polar_angle:
+        temp += 1
+        x_temp = centerline_radius * math.cos(math.radians(j))
+        y_temp = centerline_radius * math.sin(math.radians(j))
+        geo.CreateNode(temp, x_temp, y_temp, z_temp)
+        temp_list.append([temp, x_temp, y_temp, z_temp])
+        temp_list_node_id.append(temp)
 
-    node_list.append(ring)
+    node_list.append(temp_list)
+    node_id_list.append(temp_list_node_id)
+    i += 1
+# Looping and Generating Plates
+# Resetting Variables
+i = 0 
+j = 0
+max_i = len(node_list)
+max_j = len(node_list[0])
 
-# ─── Plate Generation ───────────────────────────────────────────────────────
+start_plate = 1
 plate_list = []
+while i < max_i-1:
+    j = 0
+    # Storing Inital Point for Circular Tunnel 
+    start_x001 = node_list[i][0]
+    end_x002 = node_list[i+1][0]
+    while j < max_j-1:
+        s_x001 = node_list[i][j]
+        s_x002 = node_list[i][j+1]
+        e_x001 = node_list[i+1][j]
+        e_x002 = node_list[i+1][j+1]
+        plate_list.append(geo.AddPlate(s_x001[0],s_x002[0],e_x002[0],e_x001[0]))
+        j += 1
+        start_plate += 1
+    # End Plate Connection
+    s_x001 = s_x002
+    s_x002 = start_x001
+    e_x001 = e_x002
+    e_x002 = end_x002
+    plate_list.append(geo.AddPlate(s_x001[0],s_x002[0],e_x002[0],e_x001[0]))
+    i += 1
 
-for i in range(len(node_list) - 1):
-    current_ring = node_list[i]
-    next_ring    = node_list[i + 1]
-    n_nodes      = len(current_ring)
-
-    for j in range(n_nodes):
-        j_next = (j + 1) % n_nodes  # wraps last node back to first (closing the ring)
-        n1 = current_ring[j][0]
-        n2 = current_ring[j_next][0]
-        n3 = next_ring[j_next][0]
-        n4 = next_ring[j][0]
-        plate_list.append(geo.AddPlate(n1, n2, n3, n4))
-
-# ─── Material & Thickness Assignment ────────────────────────────────────────
-thickness_id = prop.CreatePlateThicknessProperty([PLATE_THICKNESS] * 4)
-
-prop.CreateIsotropicMaterialConcrete(
-    "CONCRETE_NEW",
-    21718500, 0.17, 9281390,
-    23.5616, 0.00001, 0.05,
-    27579, 1
-)
+#  Assigning Plate Thickness and Material Property
+plate_thickness = 0.5
+thickness_id = prop.CreatePlateThicknessProperty([plate_thickness,plate_thickness,plate_thickness,plate_thickness])
+prop.CreateIsotropicMaterialConcrete("CONCRETE_NEW", 21718500, 0.17, 9281390, 23.5616, 0.00001, 0.05, 27579, 1)
 prop.AssignPlateThickness(plate_list, thickness_id)
 prop.AssignMaterialToPlate("CONCRETE_NEW", plate_list)
 
-# ─── Support Assignment ──────────────────────────────────────────────────────
-# Reference nodes are located at the bottom of each ring (first node, x=0, y=0)
-reference_node_list = [
-    (0, 0, ring[0][3], ref_id)
-    for ref_id, ring in enumerate(node_list, start=1)
-]
+# Support Assignment 
 
-support_ids = [
+reference_node_list = []
+length_node_list = len(node_list)
+i = 0
+ref_node_id = 1
+while i < length_node_list:
+    temp = [0,0,node_list[i][0][3],ref_node_id]
+    reference_node_list.append(temp)
+    ref_node_id += 1
+    i += 1    
+
+# If node structure is always [x, y, z, id]
+support_id = [
     support.CreateInclinedSupport(
         3, 1,
         node_id,
@@ -82,3 +106,22 @@ support_ids = [
     )
     for x, y, z, node_id in reference_node_list
 ]
+length = len(support_id)
+i = 0
+while i < length:
+    if support.AssignSupportToEntityList(support_id[i],node_id_list[i]) == True:
+        print("Successful")
+    else:
+        "Error"
+    i += 1
+
+
+
+
+        
+
+
+
+
+
+
