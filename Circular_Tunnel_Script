@@ -1,0 +1,84 @@
+import numpy as np
+from openstaadpy import os_analytical
+import math
+
+# ─── Connection & API Handles ───────────────────────────────────────────────
+staad = os_analytical.connect()
+geo     = staad.Geometry
+prop    = staad.Property
+support = staad.Support
+
+staad.SetInputUnits(4, 5)
+
+# ─── Tunnel Parameters ──────────────────────────────────────────────────────
+CENTERLINE_RADIUS = 2.5
+MESH_SIZE         = 0.5
+TUNNEL_LENGTH     = 2.0
+PLATE_THICKNESS   = 0.5
+
+n_segments    = int((2 * math.pi * CENTERLINE_RADIUS) / MESH_SIZE)
+polar_angles  = np.linspace(0, 360, n_segments, endpoint=False)
+n_rings       = int(TUNNEL_LENGTH / MESH_SIZE) + 1  # +1 to include end cap ring
+
+# ─── Node Generation ────────────────────────────────────────────────────────
+node_list = []
+
+for ring_idx in range(n_rings):
+    ring       = []
+    node_base  = (ring_idx + 1) * 1000
+    z          = ring_idx * MESH_SIZE
+
+    for seg_idx, angle in enumerate(polar_angles):
+        node_id = node_base + seg_idx + 1
+        x = CENTERLINE_RADIUS * math.cos(math.radians(angle))
+        y = CENTERLINE_RADIUS * math.sin(math.radians(angle))
+        geo.CreateNode(node_id, x, y, z)
+        ring.append((node_id, x, y, z))
+
+    node_list.append(ring)
+
+# ─── Plate Generation ───────────────────────────────────────────────────────
+plate_list = []
+
+for i in range(len(node_list) - 1):
+    current_ring = node_list[i]
+    next_ring    = node_list[i + 1]
+    n_nodes      = len(current_ring)
+
+    for j in range(n_nodes):
+        j_next = (j + 1) % n_nodes  # wraps last node back to first (closing the ring)
+        n1 = current_ring[j][0]
+        n2 = current_ring[j_next][0]
+        n3 = next_ring[j_next][0]
+        n4 = next_ring[j][0]
+        plate_list.append(geo.AddPlate(n1, n2, n3, n4))
+
+# ─── Material & Thickness Assignment ────────────────────────────────────────
+thickness_id = prop.CreatePlateThicknessProperty([PLATE_THICKNESS] * 4)
+
+prop.CreateIsotropicMaterialConcrete(
+    "CONCRETE_NEW",
+    21718500, 0.17, 9281390,
+    23.5616, 0.00001, 0.05,
+    27579, 1
+)
+prop.AssignPlateThickness(plate_list, thickness_id)
+prop.AssignMaterialToPlate("CONCRETE_NEW", plate_list)
+
+# ─── Support Assignment ──────────────────────────────────────────────────────
+# Reference nodes are located at the bottom of each ring (first node, x=0, y=0)
+reference_node_list = [
+    (0, 0, ring[0][3], ref_id)
+    for ref_id, ring in enumerate(node_list, start=1)
+]
+
+support_ids = [
+    support.CreateInclinedSupport(
+        3, 1,
+        node_id,
+        [x, y, z],
+        [0, 0, 1, 1, 1, 1],
+        [100000, 200000, 0, 0, 0, 0]
+    )
+    for x, y, z, node_id in reference_node_list
+]
